@@ -18,10 +18,6 @@ end
 @inline Base.:+(x::TrackedArray{V, D}, y::AbstractArray) where {V, D} = record_plus(x, y, D)
 @inline Base.:+(x::AbstractArray, y::TrackedArray{V, D}) where {V, D} = record_plus(x, y, D)
 
-# avoid ambiguities with StaticArrays
-@inline Base.:+(x::TrackedArray{V, D}, y::StaticArray) where {V, D} = record_plus(x, y, D)
-@inline Base.:+(x::StaticArray, y::TrackedArray{V, D}) where {V, D} = record_plus(x, y, D)
-
 function record_plus(x, y, ::Type{D}) where {D}
     tp = tape(x, y)
     out = track(value(x) + value(y), D, tp)
@@ -75,10 +71,6 @@ end
 
 @inline Base.:-(x::TrackedArray{V, D}, y::AbstractArray) where {V, D} = record_minus(x, y, D)
 @inline Base.:-(x::AbstractArray, y::TrackedArray{V, D}) where {V, D} = record_minus(x, y, D)
-
-# avoid ambiguities with StaticArrays
-@inline Base.:-(x::TrackedArray{V, D}, y::StaticArray) where {V, D} = record_minus(x, y, D)
-@inline Base.:-(x::StaticArray, y::TrackedArray{V, D}) where {V, D} = record_minus(x, y, D)
 
 function Base.:-(x::TrackedArray{V, D}) where {V, D}
     tp = tape(x)
@@ -240,9 +232,6 @@ end
 else
     LinearAlgebra.:*(x::Diagonal, y::TrackedVector{V, D}) where {V, D} = record_mul(x, y, D)
 end
-
-# avoid ambiguities with StaticArrays
-LinearAlgebra.:*(x::StaticMatrix, y::TrackedVector{V, D}) where {V, D} = record_mul(x, y, D)
 
 # forward pass #
 #--------------#

@@ -94,10 +94,11 @@ end
 # ScalarInstruction #
 #-------------------#
 
-struct ScalarInstruction{F, I, O, C} <: AbstractInstruction
-    func::F
-    input::I
-    output::O
+# the cache holds the partials and the recorded seeding; the forward pass replaces it
+mutable struct ScalarInstruction{F, I, O, C} <: AbstractInstruction
+    const func::F
+    const input::I
+    const output::O
     cache::C
     # disable default outer constructor
     function ScalarInstruction{F, I, O, C}(func, input, output, cache) where {F, I, O, C}

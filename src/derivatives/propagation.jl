@@ -20,6 +20,7 @@ efficiency.
 #############
 
 index_bound(x::Any, ::AbstractArray{T, N}) where {T, N} = nothing
+index_bound(x::Any, ::Real) = nothing
 
 index_bound(x::AbstractArray, ::AbstractArray{T, N}) where {T, N} = CartesianIndex{N}(ntuple(i -> size(x, i), Val(N)))
 
@@ -95,8 +96,6 @@ end
 # diffresult_increment_deriv! #
 ###############################
 
-@inline getpartial(::Type, r::DiffResults.ImmutableDiffResult{1, V, Tuple{D}}, p) where {V, D <: AbstractArray} = DiffResults.derivative(r)[p]
-@inline getpartial(::Type, r::DiffResults.ImmutableDiffResult{1, V, Tuple{D}}, p) where {V, D <: Number} = DiffResults.derivative(r)
 @inline getpartial(::Type{T}, d::ForwardDiff.Dual, p) where {T} = ForwardDiff.partials(T, d, p)
 @inline getpartial(::Type, x::Real, p) = zero(x)
 
@@ -145,6 +144,14 @@ function diffresult_increment_deriv!(
     pull_deriv!(input)
     input.deriv += sum(i -> x[i] * getpartial(T, results[i], p), inds)
     push_deriv!(input)
+    return nothing
+end
+
+function diffresult_increment_deriv!(
+        ::Type{T}, input::TrackedReal, x::Real,
+        result::Real, p::Int, ::Nothing
+    ) where {T}
+    increment_deriv!(input, x * getpartial(T, result, p))
     return nothing
 end
 

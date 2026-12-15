@@ -81,63 +81,32 @@ end
 # record #
 #--------#
 
-function Base.map(f::ForwardOptimize{F}, x::TrackedArray{X, D}) where {F, X, D}
-    T = promote_type(X, D)
-    result = DiffResults.DiffResult(zero(T), zero(T))
-    df = v -> ForwardDiff.derivative!(result, f.f, v)
-    results = map(df, value(x))
-    tp = tape(x)
-    out = track(map(DiffResults.value, results), D, tp)
-    cache = (results, df, index_bound(x, out), nothing)
-    record!(tp, SpecialInstruction, map, x, out, cache)
-    return out
-end
+Base.map(f::ForwardOptimize{F}, x::TrackedArray{X, D}) where {F, X, D} = record_map(f, x, D)
 
 # an array of `TrackedReal`s is differentiated like a `TrackedArray`
 for A in ARRAY_TYPES
-    @eval function Base.map(f::ForwardOptimize{F}, x::TrackedArray{X, D}, y::$A) where {F, X, D}
-        if istracked(y)
-            return record_map(f, x, y, D)
-        end
-        result = DiffResults.GradientResult(SVector(zero(X)))
-        df = (vx, vy) -> let vy = vy
-            ForwardDiff.gradient!(result, s -> f.f(s[1], vy), SVector(vx))
-        end
-        results = map(df, value(x), value(y))
-        tp = tape(x)
-        out = track(map(DiffResults.value, results), D, tp)
-        cache = (results, df, index_bound(x, out), index_bound(y, out))
-        record!(tp, SpecialInstruction, map, (x, y), out, cache)
-        return out
-    end
-    @eval function Base.map(f::ForwardOptimize{F}, x::$A, y::TrackedArray{Y, D}) where {F, Y, D}
-        if istracked(x)
-            return record_map(f, x, y, D)
-        end
-        result = DiffResults.GradientResult(SVector(zero(Y)))
-        df = (vx, vy) -> let vx = vx
-            ForwardDiff.gradient!(result, s -> f.f(vx, s[1]), SVector(vy))
-        end
-        results = map(df, value(x), value(y))
-        tp = tape(y)
-        out = track(map(DiffResults.value, results), D, tp)
-        cache = (results, df, index_bound(x, out), index_bound(y, out))
-        record!(tp, SpecialInstruction, map, (x, y), out, cache)
-        return out
+    @eval begin
+        Base.map(f::ForwardOptimize{F}, x::TrackedArray{X, D}, y::$A) where {F, X, D} =
+            record_map(f, (x, y), D)
+        Base.map(f::ForwardOptimize{F}, x::$A, y::TrackedArray{Y, D}) where {F, Y, D} =
+            record_map(f, (x, y), D)
     end
 end
 
 Base.map(f::ForwardOptimize{F}, x::TrackedArray{X, D}, y::TrackedArray{Y, D}) where {F, X, Y, D} =
-    record_map(f, x, y, D)
+    record_map(f, (x, y), D)
 
-function record_map(f::ForwardOptimize, x, y, ::Type{D}) where {D}
-    result = DiffResults.GradientResult(SVector(zero(D), zero(D)))
-    df = (vx, vy) -> ForwardDiff.gradient!(result, s -> f.f(s[1], s[2]), SVector(vx, vy))
-    results = map(df, value(x), value(y))
-    tp = tape(x, y)
-    out = track(map(DiffResults.value, results), D, tp)
-    cache = (results, df, index_bound(x, out), index_bound(y, out))
-    record!(tp, SpecialInstruction, map, (x, y), out, cache)
+# seeded as in `∇broadcast`
+function record_map(f::ForwardOptimize{F}, input, ::Type{D}) where {F, D}
+    args = scalarargs(input)
+    vals = map(value, args)
+    slots, _, valP = trackedslots(args)
+    tag = ForwardDiff.Tag(SeedTag{F}(), typeof(vals))
+    df(x::Vararg{Any, N}) where {N} = f.f(dualize(typeof(tag), slots, valP, x)...)
+    results = map(df, vals...)
+    tp = tape(args...)
+    out = track(map(r -> ForwardDiff.value(typeof(tag), r), results), D, tp)
+    record!(tp, SpecialInstruction, map, input, out, (results, df, tag))
     return out
 end
 
@@ -146,20 +115,11 @@ end
 ################
 
 @noinline function special_forward_exec!(instruction::SpecialInstruction{typeof(map)})
-    input, output = instruction.input, instruction.output
-    results, df, _, _ = instruction.cache
-    if istracked(input)
-        map!(df, results, value(input))
-    else
-        a, b = input
-        pull_value!(a)
-        pull_value!(b)
-        map!(df, results, value(a), value(b))
-    end
-    output_value = value(output)
-    for i in eachindex(output_value)
-        output_value[i] = DiffResults.value(results[i])
-    end
+    args = scalarargs(instruction.input)
+    results, df, tag = instruction.cache
+    foreach(pull_value!, args)
+    map!(df, results, map(value, args)...)
+    map!(r -> ForwardDiff.value(typeof(tag), r), value(instruction.output), results)
     return nothing
 end
 
@@ -168,24 +128,13 @@ end
 ################
 
 @noinline function special_reverse_exec!(instruction::SpecialInstruction{typeof(map)})
-    input = instruction.input
+    args = scalarargs(instruction.input)
     output = instruction.output
     output_deriv = deriv(output)
-    results = first(instruction.cache)
-    # a `DiffResult` holds partials ForwardDiff already extracted, so there is no tag to check
-    if istracked(input)
-        diffresult_increment_deriv!(Nothing, input, output_deriv, results, 1)
-    else
-        a, b = input
-        p = 0
-        if istracked(a)
-            p += 1
-            diffresult_increment_deriv!(Nothing, a, output_deriv, results, p)
-        end
-        if istracked(b)
-            p += 1
-            diffresult_increment_deriv!(Nothing, b, output_deriv, results, p)
-        end
+    results, _, tag = instruction.cache
+    _, positions, valP = trackedslots(args)
+    foreach(positions, ntuple(identity, valP)) do p, k
+        diffresult_increment_deriv!(typeof(tag), getat(args, p), output_deriv, results, k)
     end
     unseed!(output)
     return nothing

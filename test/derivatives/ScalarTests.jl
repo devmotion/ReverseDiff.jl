@@ -177,3 +177,13 @@ for f in ReverseDiff.SKIPPED_BINARY_SCALAR_FUNCS
     test_println("SKIPPED_BINARY_SCALAR_FUNCS", f)
     test_skip(eval(f), a, b, tp)
 end
+
+@testset "a `TrackedReal` without a tape is a constant" begin
+    c = ReverseDiff.TrackedReal(2.0, 0.0)
+
+    for (f, g) in ((x -> atan(c, x[1]), x -> atan(2.0, x[1])), (x -> x[1]^c, x -> x[1]^2.0))
+        # the replay recomputes the partials
+        tape = ReverseDiff.GradientTape(f, [1.0])
+        @test ReverseDiff.gradient!(tape, [3.0]) ≈ ForwardDiff.gradient(g, [3.0])
+    end
+end

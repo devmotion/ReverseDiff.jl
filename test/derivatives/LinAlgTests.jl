@@ -2,6 +2,7 @@ using ReverseDiff, ForwardDiff, Test, LinearAlgebra, StaticArrays
 using Statistics
 
 @test Base.get_extension(ReverseDiff, :StatisticsExt) !== nothing
+@test Base.get_extension(ReverseDiff, :StaticArraysExt) !== nothing
 
 include("../utils.jl")
 

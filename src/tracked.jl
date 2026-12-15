@@ -550,7 +550,6 @@ end
 
 # the tape recomputes values in place
 writable(x::AbstractArray) = x
-writable(x::SArray) = copyto!(similar(x), x)
 writable(x::Adjoint) = adjoint(writable(parent(x)))
 writable(x::Transpose) = transpose(writable(parent(x)))
 

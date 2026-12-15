@@ -1,6 +1,5 @@
 module ReverseDiff
 
-using Base: RefValue
 using Random
 using LinearAlgebra
 
@@ -12,7 +11,6 @@ using DiffRules, SpecialFunctions, NaNMath
 
 using ForwardDiff
 using ForwardDiff: Dual, Partials
-using StaticArrays
 
 using LogExpFunctions: LogExpFunctions
 

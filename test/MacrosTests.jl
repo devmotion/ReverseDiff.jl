@@ -1,5 +1,4 @@
-using ReverseDiff, ForwardDiff, Test, StaticArrays
-using ForwardDiff: Dual, Partials, partials
+using ReverseDiff, ForwardDiff, Test
 
 include(joinpath(dirname(@__FILE__), "utils.jl"))
 
@@ -43,14 +42,13 @@ function test_forward(f, x, tp)
 
     yt = f(xt)
     @test yt == y
-    dual = f(Dual(x, one(x)))
     recorded = take_recorded!(tp)
     @test length(recorded) == 1
     instruction = first(recorded)
     @test typeof(instruction) <: ReverseDiff.ScalarInstruction
     @test instruction.input === xt
     @test instruction.output === yt
-    @test instruction.cache[] === partials(dual, 1)
+    @test only(first(instruction.cache)) ≈ ForwardDiff.derivative(f, x)
     return nothing
 end
 
@@ -59,7 +57,7 @@ function test_forward(f, a, b, tp)
     bt = ReverseDiff.TrackedReal(b, zero(b), tp)
 
     c = f(a, b)
-    dual = f(Dual(a, one(a), zero(a)), Dual(b, zero(b), one(b)))
+    grad = ForwardDiff.gradient(v -> f(v...), [a, b])
     @test isempty(take_recorded!(tp))
 
     tc = f(at, b)
@@ -70,7 +68,7 @@ function test_forward(f, a, b, tp)
     @test typeof(instruction) <: ReverseDiff.ScalarInstruction
     @test instruction.input === (at, b)
     @test instruction.output === tc
-    @test instruction.cache[] === SVector(partials(dual, 1), partials(dual, 1))
+    @test only(first(instruction.cache)) ≈ grad[1]
 
     tc = f(a, bt)
     @test tc == c
@@ -80,7 +78,7 @@ function test_forward(f, a, b, tp)
     @test typeof(instruction) <: ReverseDiff.ScalarInstruction
     @test instruction.input === (a, bt)
     @test instruction.output === tc
-    @test instruction.cache[] === SVector(partials(dual, 2), partials(dual, 2))
+    @test only(first(instruction.cache)) ≈ grad[2]
 
     tc = f(at, bt)
     @test tc == c
@@ -90,7 +88,7 @@ function test_forward(f, a, b, tp)
     @test typeof(instruction) <: ReverseDiff.ScalarInstruction
     @test instruction.input === (at, bt)
     @test instruction.output === tc
-    @test instruction.cache[] === SVector(partials(dual)...)
+    @test collect(first(instruction.cache)) ≈ grad
     return nothing
 end
 

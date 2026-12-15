@@ -69,10 +69,8 @@ untrackedstyle(x::Union{TrackedReal, AbstractArray{<:TrackedReal}}) = untrackeds
 untrackedstyle(::Array{<:TrackedReal, N}) where {N} = DefaultArrayStyle{N}()
 
 # a static value's elements, as a static array that `StaticArrays` broadcasts over itself
+# (see `StaticArraysExt`)
 staticelements(x) = x
-function staticelements(t::TrackedArray{<:Any, <:Any, <:Any, VA}) where {VA <: StaticArray}
-    return similar_type(VA, eltype(t))(ntuple(i -> t[i], Val(length(VA))))
-end
 
 remove_not_tracked(f) = f
 remove_not_tracked(f::NotTracked) = f.f
@@ -179,6 +177,8 @@ end
 @inline function dualize(::Type{T}, ::Val{k}, valP::Val, x) where {T, k}
     return Dual{T}(x, ntuple(j -> j == k, valP))
 end
+@inline dualize(::Type{T}, slots::Tuple, valP::Val, xs::Tuple) where {T} =
+    map((slot, x) -> dualize(T, slot, valP, x), slots, xs)
 
 # `f`'s partials in closed form, one per tracked argument
 struct KnownPartials{E <: Tuple}
@@ -225,31 +225,41 @@ function knownpartials(f, args, positions::Tuple)
     end
 end
 
-# marks the `Dual`s `∇broadcast` seeds, so `@skip` can drop them as it drops tracking
-struct BroadcastTag{F} end
+# marks the `Dual`s ReverseDiff seeds, so `@skip` can drop them as it drops tracking
+struct SeedTag{F} end
 
-skipvalue(x::Dual{T}) where {T <: ForwardDiff.Tag{<:BroadcastTag}} = skipvalue(ForwardDiff.value(T, x))
+skipvalue(x::Dual{T}) where {T <: ForwardDiff.Tag{<:SeedTag}} = skipvalue(ForwardDiff.value(T, x))
+
+# the tag and `f` seeded at the tracked `targs`, called with one scalar per argument in `targs`
+@inline function seeded(f::F, targs::Tuple, untracked::Tuple, inds::Val, argvals::Tuple) where {F}
+    slots, _, valP = trackedslots(targs)
+    # keyed on every argument's type, so an enclosing differentiation's `Dual` makes a newer tag
+    tag = ForwardDiff.Tag(SeedTag{F}(), typeof(argvals))
+    df(x::Vararg{Any, N}) where {N} = splatcall(f, dualize(typeof(tag), slots, valP, x), untracked, inds)
+    return typeof(tag), df
+end
+
+# partial `k` belongs to argument `p`, which `bound` clamps the output's indices to
+function seedtargets(targs::Tuple, out)
+    _, positions, n = trackedslots(targs)
+    bounds = map(p -> index_bound(getat(targs, p), out), positions)
+    return map(tuple, positions, ntuple(Val, n), bounds)
+end
 
 # at least one argument has to be a non-0-dimensional array: `copy` sends the scalar and
 # 0-dimensional cases onto the scalar rules instead
 @inline function ∇broadcast(f::F, args::Tuple, argvals::Tuple) where {F}
     inds, targs, untracked = splitargs(args)
     _, vals, _ = splitargs(argvals)
-    slots, positions, valP = trackedslots(targs)
-    # keyed on every argument's type, so an enclosing differentiation's `Dual` makes a newer tag
-    tag = ForwardDiff.Tag(BroadcastTag{F}(), typeof(argvals))
-    # `broadcast` calls `df` elementwise, so it receives one scalar per argument
-    function df(x::Vararg{Any, N}) where {N}
-        dx = map((slot, xi) -> dualize(typeof(tag), slot, valP, xi), slots, x)
-        return splatcall(f, dx, untracked, inds)
-    end
+    _, positions, _ = trackedslots(targs)
+    T, df = seeded(f, targs, untracked, inds, argvals)
     # known partials leave nothing to read off a `Dual`, so `f` is evaluated undualized
     vf(x::Vararg{Any, N}) where {N} = splatcall(f, x, untracked, inds)
     entries = knownpartials(f, args, positions)
     if entries === nothing
-        return trackresults(typeof(tag), broadcast(df, vals...), df, vf, targs, vals)
+        return trackresults(T, broadcast(df, vals...), df, vf, targs, vals)
     else
-        return recordresults(typeof(tag), KnownPartials(entries), df, vf, targs, vals)
+        return recordresults(T, KnownPartials(entries), df, vf, targs, vals)
     end
 end
 
@@ -268,9 +278,7 @@ replaycache(::Type, ::KnownPartials, _, vf, vals) = (vf, broadcast(vf, vals...))
     replayf, outvalue = replaycache(T, results, df, vf, vals)
     tp = tape(targs...)
     out = track(outvalue, D, tp)
-    _, positions, n = trackedslots(targs)
-    bounds = map(p -> index_bound(getat(targs, p), out), positions)
-    cache = (results, replayf, T(), map(tuple, positions, ntuple(Val, n), bounds))
+    cache = (results, replayf, T(), seedtargets(targs, out))
     record!(tp, SpecialInstruction, ∇broadcast, targs, out, cache)
     return out
 end
@@ -291,33 +299,44 @@ promoteunion(E::Union) = promote_type(promoteunion(E.a), promoteunion(E.b))
 
 # the replay writes values of type `E` into the results, which a static array may reject
 replayable(results::AbstractArray, ::Type{E}) where {E} = convert(AbstractArray{E}, results)
-replayable(results::StaticArray, ::Type{E}) where {E} = copyto!(similar(results, E), results)
 
-# inferred, not read off the results, since a replay can take other branches and writes into
-# the results
-@inline function trackresults(::Type{T}, results::AbstractArray, df, vf, targs, vals) where {T}
+# the type of `df`'s results, inferred, not read off the results, since a replay can take
+# other branches and writes into the results; `nothing` if `f` is constant in our arguments
+@inline function seededtype(::Type{T}, df, vals) where {T}
     E = promoteunion(Base.promote_op(df, map(eltype, vals)...))
     if typeintersect(E, Dual{T}) === Union{}
         checktags(T, E)
+        return nothing
+    else
+        return E
+    end
+end
+
+@inline function trackresults(::Type{T}, results::AbstractArray, df, vf, targs, vals) where {T}
+    E = seededtype(T, df, vals)
+    if E === nothing
         return results
     else
         return recordresults(T, replayable(results, E), df, vf, targs, vals)
     end
 end
 
-@noinline function special_reverse_exec!(instruction::SpecialInstruction{typeof(∇broadcast)})
-    input = instruction.input
-    output = instruction.output
-    output_deriv = deriv(output)
-    results, _, tag, targets = instruction.cache
-    partials = reversepartials(results, input)
+function increment_targets!(::Type{T}, input, output_deriv, partials, targets) where {T}
     foreach(targets) do (p, k, bound)
         x = getat(input, p)
         # `capture` stores a `TrackedReal` without a tape as its value
         if istracked(x)
-            _br_add_to_deriv!(typeof(tag), x, k, output_deriv, partials, bound)
+            _br_add_to_deriv!(T, x, k, output_deriv, partials, bound)
         end
     end
+    return nothing
+end
+
+@noinline function special_reverse_exec!(instruction::SpecialInstruction{typeof(∇broadcast)})
+    input = instruction.input
+    output = instruction.output
+    results, _, tag, targets = instruction.cache
+    increment_targets!(typeof(tag), input, deriv(output), reversepartials(results, input), targets)
     unseed!(output)
     return nothing
 end

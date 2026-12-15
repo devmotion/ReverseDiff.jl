@@ -81,54 +81,15 @@ end
 # unary #
 #-------#
 
-@inline function (self::ForwardOptimize{F})(t::TrackedReal{V, D}) where {F, V, D}
-    T = promote_type(V, D)
-    result = DiffResult(zero(T), zero(T))
-    result = ForwardDiff.derivative!(result, self.f, value(t))
-    tp = tape(t)
-    out = track(DiffResults.value(result), D, tp)
-    cache = RefValue(DiffResults.derivative(result))
-    record!(tp, ScalarInstruction, self.f, t, out, cache)
-    return out
-end
+@inline (self::ForwardOptimize{F})(t::TrackedReal) where {F} = ∇scalar(self.f, t)
 
 # binary #
 #--------#
 
-@inline function (self::ForwardOptimize{F})(a::TrackedReal{V1, D}, b::TrackedReal{V2, D}) where {F, V1, V2, D}
-    T = promote_type(V1, V2, D)
-    result = DiffResults.GradientResult(SVector(zero(T), zero(T)))
-    result = ForwardDiff.gradient!(result, x -> self.f(x[1], x[2]), SVector(value(a), value(b)))
-    tp = tape(a, b)
-    out = track(DiffResults.value(result), D, tp)
-    cache = RefValue(DiffResults.gradient(result))
-    record!(tp, ScalarInstruction, self.f, (a, b), out, cache)
-    return out
-end
-
-@inline function (self::ForwardOptimize{F})(x::Real, t::TrackedReal{V, D}) where {F, V, D}
-    T = promote_type(typeof(x), V, D)
-    result = DiffResult(zero(T), zero(T))
-    result = ForwardDiff.derivative!(result, vt -> self.f(x, vt), value(t))
-    tp = tape(t)
-    out = track(DiffResults.value(result), D, tp)
-    dt = DiffResults.derivative(result)
-    cache = RefValue(SVector(dt, dt))
-    record!(tp, ScalarInstruction, self.f, (x, t), out, cache)
-    return out
-end
-
-@inline function (self::ForwardOptimize{F})(t::TrackedReal{V, D}, x::Real) where {F, V, D}
-    T = promote_type(typeof(x), V, D)
-    result = DiffResult(zero(T), zero(T))
-    result = ForwardDiff.derivative!(result, vt -> self.f(vt, x), value(t))
-    tp = tape(t)
-    out = track(DiffResults.value(result), D, tp)
-    dt = DiffResults.derivative(result)
-    cache = RefValue(SVector(dt, dt))
-    record!(tp, ScalarInstruction, self.f, (t, x), out, cache)
-    return out
-end
+@inline (self::ForwardOptimize{F})(a::TrackedReal{V1, D}, b::TrackedReal{V2, D}) where {F, V1, V2, D} =
+    ∇scalar(self.f, (a, b))
+@inline (self::ForwardOptimize{F})(x::Real, t::TrackedReal) where {F} = ∇scalar(self.f, (x, t))
+@inline (self::ForwardOptimize{F})(t::TrackedReal, x::Real) where {F} = ∇scalar(self.f, (t, x))
 
 @inline (self::ForwardOptimize{F})(x::Dual, t::TrackedReal) where {F} = invoke(self.f, Tuple{Dual, Real}, x, t)
 @inline (self::ForwardOptimize{F})(t::TrackedReal, x::Dual) where {F} = invoke(self.f, Tuple{Real, Dual}, t, x)
