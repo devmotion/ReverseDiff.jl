@@ -183,7 +183,7 @@ macro grad(expr)
     d[:name] = closure
     closure_ex = MacroTools.combinedef(d)
 
-    @gensym tp output_value output back args kwargs
+    @gensym args kwargs
     args_ex = getargs_expr(d[:args])
     kwargs_ex = getkwargs_expr(d[:kwargs])
     return quote
@@ -191,49 +191,7 @@ macro grad(expr)
             $closure_ex
             $args = $args_ex
             $kwargs = $kwargs_ex
-            $tp = $ReverseDiff.tape($args...)
-            $output_value, $back = $closure($args...; $kwargs...)
-            $output = $ReverseDiff.track($output_value, $tp)
-            $ReverseDiff.record!(
-                $tp,
-                $ReverseDiff.SpecialInstruction,
-                $f,
-                $args,
-                $output,
-                ($back, $closure, $kwargs),
-            )
-            return $output
-        end
-
-        if !hasmethod(
-                $ReverseDiff.special_reverse_exec!,
-                Tuple{$ReverseDiff.SpecialInstruction{typeof($f)}},
-            )
-            @noinline function $ReverseDiff.special_reverse_exec!(instruction::$ReverseDiff.SpecialInstruction{typeof($f)})
-                output = instruction.output
-                input = instruction.input
-                back = instruction.cache[1]
-                input_derivs = back($ReverseDiff.deriv(output))
-                @assert input_derivs isa Tuple
-                $ReverseDiff._add_to_deriv!.(input, input_derivs)
-                $ReverseDiff.unseed!(output)
-                return nothing
-            end
-        end
-
-        if !hasmethod(
-                $ReverseDiff.special_forward_exec!,
-                Tuple{$ReverseDiff.SpecialInstruction{typeof($f)}},
-            )
-            @noinline function $ReverseDiff.special_forward_exec!(instruction::$ReverseDiff.SpecialInstruction{typeof($f)})
-                output, input = instruction.output, instruction.input
-                $ReverseDiff.pull_value!.(input)
-                pullback = instruction.cache[2]
-                kwargs = instruction.cache[3]
-                out_value = pullback(input...; kwargs...)[1]
-                $ReverseDiff.value!(output, out_value)
-                return nothing
-            end
+            return $ReverseDiff.record_rule($ReverseDiff.GradRule($closure), $f, $args, $kwargs)
         end
     end |> esc
 end
@@ -246,8 +204,8 @@ list, returns a tuple of argument lists whose elements are:
 1. the`arg_list` untouched, 2. a new argument list with the function
 as its first element and other elements in `arg_list` followed, 3. a
 new argument for the definition of function `track`, 4. a new argument
-list with all kwargs removed, 5, types of the arguments in the 4th
-element, 5 the kwargs name if any otherwise an empty tuple. E.g.:
+list with all kwargs removed, 5. the kwargs name if any otherwise an
+empty tuple. E.g.:
 
 _make_fwd_args(:f, [:(a::String), :(b::TrackedReal), :(args...)])
 
@@ -257,7 +215,6 @@ returns
  [:f, :(a::String), :(b::TrackedReal), :(args...)],
  [:(::typeof(f)), :(a::String), :(b::TrackedReal), :(args...)],
  [:(a::String), :(b::TrackedReal), :(args...)],
- [:String, :TrackedReal, :(Vararg{Any})],
  :kwargs)
 
 It also deals with varargs and variable keyword arguments, and ensures
@@ -282,17 +239,7 @@ function _make_fwd_args(func, args_l)
         !Meta.isexpr(arg, :parameters)
     end
 
-    arg_types = map(args_fixed) do arg
-        if Meta.isexpr(arg, :(...))
-            Meta.isexpr(arg.args[1], :(::)) ? :(Vararg{$(arg.args[1].args[end])}) : :(Vararg{Any})
-        elseif Meta.isexpr(arg, :(::))
-            arg.args[end]
-        else
-            :Any
-        end
-    end
-
-    return args_l, args_r, args_track, args_fixed, arg_types, kwargs
+    return args_l, args_r, args_track, args_fixed, kwargs
 end
 
 """
@@ -329,59 +276,118 @@ macro grad_from_chainrules(fcall)
             return x
         end
     end
-    args_l, args_r, args_track, args_fixed, arg_types, kwargs = _make_fwd_args(f, xs)
+    args_l, args_r, args_track, args_fixed, kwargs = _make_fwd_args(f, xs)
     return quote
         $f($(args_l...)) = ReverseDiff.track($(args_r...))
         function ReverseDiff.track($(args_track...))
             args = ($(args_fixed...),)
-            tp = ReverseDiff.tape(args...)
-            output_value, back = ChainRulesCore.rrule($f, map(ReverseDiff.value, args)...; $kwargs...)
-            output = ReverseDiff.track(output_value, tp)
-            closure(cls_args...; cls_kwargs...) = ChainRulesCore.rrule($f, map(ReverseDiff.value, cls_args)...; cls_kwargs...)
-            ReverseDiff.record!(
-                tp,
-                ReverseDiff.SpecialInstruction,
-                $f,
-                args,
-                output,
-                (back, closure, $kwargs),
-            )
-            return output
-        end
-
-        @noinline function ReverseDiff.special_reverse_exec!(instruction::ReverseDiff.SpecialInstruction{typeof($f), <:Tuple{$(arg_types...)}})
-            output = instruction.output
-            input = instruction.input
-            back = instruction.cache[1]
-            back_output = back(ReverseDiff.deriv(output))
-            input_derivs = back_output[2:end]
-            @assert input_derivs isa Tuple
-            ReverseDiff._add_to_deriv!.(input, input_derivs)
-            ReverseDiff.unseed!(output)
-            return nothing
-        end
-
-        @noinline function ReverseDiff.special_forward_exec!(instruction::ReverseDiff.SpecialInstruction{typeof($f), <:Tuple{$(arg_types...)}})
-            output, input = instruction.output, instruction.input
-            ReverseDiff.pull_value!.(input)
-            pullback = instruction.cache[2]
-            kwargs = instruction.cache[3]
-            out_value = pullback(input...; kwargs...)[1]
-            ReverseDiff.value!(output, out_value)
-            return nothing
+            return ReverseDiff.record_rule(ReverseDiff.ChainRulesRule($f), $f, args, (; $kwargs...))
         end
     end
 end
 
-_add_to_deriv!(d1, d2) = nothing
-function _add_to_deriv!(d1::Union{TrackedReal, AbstractArray}, d2::AbstractThunk)
-    istracked(d1) && increment_deriv!(d1, unthunk(d2))
+################
+# custom rules #
+################
+
+# Rules return `(y, pullback)` and pullbacks return tangents for the function and its
+# arguments, as `ChainRulesCore.rrule`.
+
+struct ChainRulesRule{F}
+    f::F
+end
+
+function (rule::ChainRulesRule)(args...; kwargs...)
+    result = ChainRulesCore.rrule(rule.f, map(value, args)...; kwargs...)
+    if result === nothing
+        throw(ArgumentError(lazy"no `rrule` is defined for `$(rule.f)` with arguments of type $(map(typeof ∘ value, args))"))
+    end
+    return result
+end
+
+# `@grad` closures are called with tracked arguments and return no tangent for the function
+struct GradRule{C}
+    closure::C
+end
+
+function (rule::GradRule)(args...; kwargs...)
+    y, back = rule.closure(args...; kwargs...)
+    return y, Δ -> (NoTangent(), back(Δ)::Tuple...)
+end
+
+function record_rule(rule, f, args::Tuple, kwargs::NamedTuple)
+    tp = tape(args...)
+    # call the rule with the captured arguments, as on replay, so the pullback keeps its type
+    input = capture(args)
+    # a different type could select a different method of the rule
+    if typeof(input) !== typeof(args)
+        throw_captured_type(f, args, input)
+    end
+    y, pullback = rule(input...; kwargs...)
+    output = track(linearindexed(y), tp)
+    record!(tp, RuleInstruction, f, input, output, (rule, kwargs), pullback)
+    return output
+end
+
+@noinline function throw_captured_type(f, args::NTuple{N, Any}, input::NTuple{N, Any}) where {N}
+    changed = filter(((c, a),) -> typeof(c) !== typeof(a), map(tuple, input, args))
+    descriptions = map(((c, a),) -> "\n  $(typeof(a)) is copied as $(typeof(c))", changed)
+    throw(ArgumentError("the arguments of `$f` are copied for the tape, and the copies must have the same type, since the rule could dispatch differently otherwise:$(join(descriptions))\npass arguments whose `copy` keeps their type, e.g., `collect` views"))
+end
+
+# `TrackedArray` needs linear indexing, so outputs such as `Diagonal` are materialized
+linearindexed(y) = y
+linearindexed(y::AbstractArray) = IndexStyle(y) isa IndexLinear ? y : collect(y)
+
+@noinline function rule_forward_exec!(instruction::RuleInstruction{F, I, O, C, P}) where {F, I, O, C, P}
+    input, output = instruction.input, instruction.output
+    rule, kwargs = instruction.cache
+    foreach(pull_value!, input)
+    y, pullback = rule(input...; kwargs...)
+    value!(output, y)
+    if !(pullback isa P)
+        throw(ArgumentError(lazy"the rule for `$(instruction.func)` returned a pullback of type $(typeof(pullback)) instead of $P; replaying a tape requires that the type of the pullback only depends on the types of the arguments"))
+    end
+    instruction.pullback = pullback
     return nothing
 end
-function _add_to_deriv!(d1::Union{TrackedReal, AbstractArray}, d2)
-    istracked(d1) && increment_deriv!(d1, d2)
+
+@noinline function rule_reverse_exec!(instruction::RuleInstruction)
+    input, output = instruction.input, instruction.output
+    Δs = instruction.pullback(deriv(output))
+    if length(Δs) != length(input) + 1
+        throw(ArgumentError(lazy"the pullback of `$(instruction.func)` returned $(length(Δs) - 1) tangents for $(length(input)) arguments"))
+    end
+    foreach(accum_tangent!, input, Base.tail(Δs))
+    unseed!(output)
     return nothing
 end
+
+# add the tangent `Δ` of a rule's argument `x` to its derivative
+function accum_tangent!(x, Δ)
+    if !istracked(x) || Δ === nothing || Δ isa AbstractZero
+        # untracked arguments don't force their thunks
+        return nothing
+    elseif Δ isa InplaceableThunk && x isa TrackedArray
+        d = deriv(x)
+        if add!!(d, Δ) !== d
+            throw(ArgumentError(lazy"the `InplaceableThunk` for an argument of type $(typeof(x)) did not add its tangent in place"))
+        end
+    elseif Δ isa AbstractThunk
+        accum_tangent!(x, unthunk(Δ))
+    elseif x isa TrackedReal && Δ isa Real
+        increment_deriv!(x, Δ)
+    elseif x isa AbstractArray && Δ isa AbstractArray
+        if axes(x) != axes(Δ)
+            throw(DimensionMismatch(lazy"tangent with axes $(axes(Δ)) for an argument with axes $(axes(x))"))
+        end
+        increment_deriv!(x, Δ)
+    else
+        throw(ArgumentError(lazy"tangents of type $(typeof(Δ)) are not supported for arguments of type $(typeof(x))"))
+    end
+    return nothing
+end
+
 function getargs_expr(args_with_types)
     expr = Expr(:tuple)
     for at in args_with_types

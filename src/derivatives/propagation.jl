@@ -50,6 +50,19 @@ function increment_deriv!(t::AbstractArray, x)
     return nothing
 end
 
+# broadcasting is fast for structured `x` such as `Diagonal`; some callers pass `x` of
+# the same length but a different shape (e.g., an `n×1` matrix for a vector)
+function increment_deriv!(t::TrackedArray, x::AbstractArray)
+    if axes(t) == axes(x)
+        t.deriv .+= x
+    else
+        for i in eachindex(t, x)
+            increment_deriv!(t, x, i)
+        end
+    end
+    return nothing
+end
+
 function increment_deriv!(t::TrackedReal, x::Real)
     pull_deriv!(t)
     t.deriv += _convert(typeof(t.deriv), x)

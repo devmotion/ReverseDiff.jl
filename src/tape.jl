@@ -135,6 +135,19 @@ function SpecialInstruction(func, input, output, cache = nothing)
     return _SpecialInstruction(func, capture(input), capture(output), cache)
 end
 
+# RuleInstruction #
+#-----------------#
+
+# a call of a custom rule (`@grad`, `@grad_from_chainrules`); replaying the tape
+# re-runs the rule and replaces the pullback, which must keep its type
+mutable struct RuleInstruction{F, I, O, C, P} <: AbstractInstruction
+    const func::F
+    const input::I
+    const output::O
+    const cache::C
+    pullback::P
+end
+
 ##########
 # passes #
 ##########
@@ -148,6 +161,7 @@ end
 
 @noinline forward_exec!(instruction::ScalarInstruction) = scalar_forward_exec!(instruction)
 @noinline forward_exec!(instruction::SpecialInstruction) = special_forward_exec!(instruction)
+@noinline forward_exec!(instruction::RuleInstruction) = rule_forward_exec!(instruction)
 
 function reverse_pass!(tape::InstructionTape)
     for instruction in Iterators.reverse(instructions(tape))
@@ -158,6 +172,7 @@ end
 
 @noinline reverse_exec!(instruction::ScalarInstruction) = scalar_reverse_exec!(instruction)
 @noinline reverse_exec!(instruction::SpecialInstruction) = special_reverse_exec!(instruction)
+@noinline reverse_exec!(instruction::RuleInstruction) = rule_reverse_exec!(instruction)
 
 ###################
 # Pretty Printing #
