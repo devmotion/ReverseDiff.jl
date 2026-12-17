@@ -86,6 +86,9 @@ end
     t = track(x, tp)
     @test map(isless, t, c) == map(isless, x, c)
     @test map(isless, c, t) == map(isless, c, x)
+    h = ReverseDiff.@skip (a, b) -> a^2 * b
+    @test map(h, t, c) == x .^ 2 .* c
+    @test map(h, c, t) == c .^ 2 .* x
     @test isempty(take_recorded!(tp))
 
     m = SMatrix{2, 2}(1.0, 2.0, 3.0, 4.0)
