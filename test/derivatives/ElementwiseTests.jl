@@ -90,6 +90,25 @@ end
 
     m = SMatrix{2, 2}(1.0, 2.0, 3.0, 4.0)
     @test ReverseDiff.gradient(t -> sum(map(*, t, m)), ones(2, 2)) == m
+    tape = ReverseDiff.compile(ReverseDiff.GradientTape(t -> sum(map(/, m, t)), ones(2, 2)))
+    w = [1.0 2.0; 3.0 4.0]
+    @test ReverseDiff.gradient!(tape, w) ≈ -m ./ w .^ 2
+
+    g = ReverseDiff.@forward (a, b) -> a^2 * b
+    for (f, ∇f) in (
+            (t -> sum(map(g, t, c)), t -> 2 .* t .* c),
+            (t -> sum(map(g, c, t)), t -> c .^ 2),
+            # the unary `map` runs over the static values of the binary one
+            (t -> sum(map(sin, map(*, t, c))), t -> c .* cos.(t .* c)),
+            # the static array holds tracked numbers
+            (t -> sum(map(*, t, SVector(t[2], t[1]))), t -> 2 .* reverse(t)),
+            (t -> sum(map(*, SVector(t[2], t[1]), t)), t -> 2 .* reverse(t)),
+        )
+        @test ReverseDiff.gradient(f, x) ≈ ∇f(x)
+        tape = ReverseDiff.compile(ReverseDiff.GradientTape(f, x))
+        w = [2.0, 3.0]
+        @test ReverseDiff.gradient!(tape, w) ≈ ∇f(w)
+    end
 end
 
 @testset "`map` over arrays of different lengths" begin
